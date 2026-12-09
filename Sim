@@ -1,0 +1,279 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<h3>Practice trading (fake money)</h3>
+<p id="info"></p>
+<div id="market"></div>
+<button id="run">Start market</button>
+<button id="speed">Speed: Normal</button>
+<button id="exit">Exit market</button>
+<label><input type="checkbox" id="auto" checked> Bots trade</label>
+<p id="result"></p>
+
+<script>
+// ===== SETUP =====
+const stocks = ["Apple", "Banana", "Cherry"].map(name =>
+  ({ name, price: 100, history: [100] }));
+const wallet = () => ({ cash: 1000000, owned: [0, 0, 0] });
+const you = wallet(), botA = wallet(), botB = wallet(), botC = wallet();
+botC.buyBet = [null, null, null];
+botC.sellBet = [null, null, null];
+let timer = null, delay = 1500, steps = 0;
+let exitStep = null; // null = not exiting
+const LIMIT = -0.3;  // skip buying below this average %
+const $ = id => document.getElementById(id);
+
+stocks.forEach((s, i) => {
+  $("market").innerHTML += `<p><b>${s.name}</b>
+    <span id="s${i}"></span><br>
+    <button onclick="buy(you, ${i})">Buy</button>
+    <button onclick="sell(you, ${i})">Sell</button></p>`;
+});
+
+// ===== BASIC TRADING =====
+function buy(w, i) {
+  if (exitStep !== null) return;
+  const price = stocks[i].price;
+  if (w.cash >= price) { w.cash -= price; w.owned[i]++; show(); }
+}
+
+function sell(w, i) {
+  if (w.owned[i] > 0) {
+    w.cash += stocks[i].price; w.owned[i]--; show();
+  }
+}
+
+// Spend 30% of cash
+function bigBuy(w, i) {
+  const price = stocks[i].price;
+  const qty = Math.floor(w.cash * 0.3 / price);
+  w.cash -= qty * price;
+  w.owned[i] += qty;
+}
+
+// Sell half, rounded down 
+function sellHalf(w, i) {
+  const qty = Math.floor(w.owned[i] / 2);
+  w.cash += qty * stocks[i].price;
+  w.owned[i] -= qty;
+}
+
+// ===== SCREEN =====
+function summary(name, w) {
+  let total = w.cash;
+  stocks.forEach((s, i) => total += w.owned[i] * s.price);
+  return `<b>${name}</b>: total ${total.toFixed(2)},
+    cash ${w.cash.toFixed(2)}, owns ${w.owned.join("/")}`;
+}
+
+function show() {
+  stocks.forEach((s, i) =>
+    $("s" + i).textContent = "Price: " + s.price.toFixed(2));
+  $("info").innerHTML = [
+    "Steps: " + steps,
+    summary("You", you),
+    summary("Bot A (average)", botA),
+    summary("Bot B (15 low)", botB),
+    summary("Bot C (patient)", botC)
+  ].join("<br>");
+}
+
+// ===== BOT C =====
+function tradeC(x) {
+  const i = x.i, price = x.price;
+  const h = stocks[i].history;
+  const prev = h[h.length - 2];
+  const size = bet =>
+    Math.min(Math.abs(price - bet) / bet * 15, 1);
+
+  // Selling
+  let bet = botC.sellBet[i];
+  if (bet !== null) {
+    if (price < prev) { // first fall
+      if (price > bet && botC.owned[i] > 0) {
+        const qty = Math.max(1,
+          Math.floor(botC.owned[i] * size(bet)));
+        botC.owned[i] -= qty;
+        botC.cash += qty * price;
+      }
+      botC.sellBet[i] = null;
+    }
+  } else if (price >= x.high && botC.owned[i] > 0) {
+    botC.sellBet[i] = price;
+  }
+
+  // Buying
+  bet = botC.buyBet[i];
+  if (bet !== null) {
+    if (price > prev) { // first rise
+      if (price < bet) {
+        const BUY_BOOST = 2; // change to buy more or less
+        const portion = Math.min(size(bet) * BUY_BOOST, 1);
+        const qty = Math.floor(botC.cash * portion / price);
+        botC.owned[i] += qty;
+        botC.cash -= qty * price;
+      }
+      botC.buyBet[i] = null;
+    }
+  } else if (h.length >= 25 && x.score >= LIMIT &&
+             price <= Math.min(...h.slice(-25))) {
+    botC.buyBet[i] = price;
+  }
+}
+
+// ===== EXIT MARKET =====
+const players = () =>
+  [["You", you], ["Bot A", botA], ["Bot B", botB], ["Bot C", botC]];
+
+// true = we just sold at a peak, watching the next change
+const watching = [false, false, false];
+const MAX_EXIT = 1000; // safety limit, change if you like
+
+function exitMarket() {
+  exitStep++;
+
+  stocks.forEach((s, i) => {
+    const h = s.history;
+    const prev = h[h.length - 2];
+    const top = h.slice(-50).sort((a, b) => b - a);
+    const isPeak = s.price >= top[0];
+    const isTop2 = s.price >= top[1];
+
+    let mode = null; // what to sell this step
+
+    if (exitStep >= MAX_EXIT) {
+      mode = "all";
+    } else if (watching[i] && s.price < prev) {
+      if (isTop2) mode = "half"; // fell, but still top 2
+      watching[i] = false;
+    } else if (isPeak || (watching[i] && s.price > prev)) {
+      mode = "one";              // peak or still rising
+      watching[i] = true;
+    }
+
+    if (mode === null) return;
+
+    players().forEach(([name, w]) => {
+      if (w.owned[i] === 0) return;
+      let qty = 1;
+      if (mode === "half") {
+        qty = Math.max(1, Math.floor(w.owned[i] *3/ 4));
+      }
+      if (mode === "all") qty = w.owned[i];
+      w.owned[i] -= qty;
+      w.cash += qty * s.price;
+    });
+  });
+
+  const done = players().every(([name, w]) =>
+    w.owned.every(n => n === 0));
+
+  if (done) {
+    clearInterval(timer);
+    timer = null;
+    $("run").disabled = true;
+    const ranking = players().sort((a, b) => b[1].cash - a[1].cash);
+    $("result").innerHTML = "<b>Final ranking</b><br>" +
+      ranking.map(([name, w], n) =>
+        `${n + 1}. ${name}: ${w.cash.toFixed(2)} ` +
+        `(profit ${(w.cash - 10000).toFixed(2)})`
+      ).join("<br>");
+  }
+}
+
+// ===== EACH PRICE CHANGE =====
+function step() {
+  steps++;
+
+  const list = stocks.map((s, i) => {
+    s.price *= 1 + (Math.random() - 0.5) * 0.04;
+    s.history.push(s.price);
+    const h = s.history;
+
+    const last20 = h.slice(-20);
+    const avg = last20.reduce((a, b) => a + b) / last20.length;
+
+    const recent = h.slice(-16);
+    const changes = recent.slice(1).map((p, k) =>
+      (p - recent[k]) / recent[k] * 100);
+    const score = changes.reduce((a, b) => a + b, 0)
+                  / changes.length;
+
+    return {
+      i,
+      price: s.price,
+      avg,
+      score,
+      high: Math.max(...last20),
+      low: Math.min(...h.slice(-15)),
+      isLow50: h.length >= 50 &&
+               s.price <= Math.min(...h.slice(-50)),
+      isHigh50: h.length >= 50 &&
+                s.price >= Math.max(...h.slice(-50))
+    };
+  });
+
+  list.sort((a, b) => b.score - a.score);
+
+  if (exitStep !== null) {
+    exitMarket();
+  } else if ($("auto").checked) {
+    // Bots A and B sell first
+    list.forEach(x => {
+      [botA, botB].forEach(w => {
+        if (x.isHigh50) sellHalf(w, x.i);
+        else if (x.price >= x.high) sell(w, x.i);
+      });
+    });
+
+    // Then buy
+    list.forEach(x => {
+      if (x.score < LIMIT) return;
+      if (x.isLow50) {
+        bigBuy(botA, x.i);
+        bigBuy(botB, x.i);
+      } else {
+        if (x.price < x.avg) buy(botA, x.i);
+        if (x.price <= x.low && x.price < x.high) buy(botB, x.i);
+      }
+    });
+
+    list.forEach(tradeC);
+  }
+  show();
+}
+
+// ===== BUTTONS =====
+function startTimer() {
+  clearInterval(timer);
+  timer = setInterval(step, delay);
+}
+
+$("run").onclick = () => {
+  if (timer) {
+    clearInterval(timer); timer = null;
+    $("run").textContent = "Start market";
+  } else {
+    startTimer();
+    $("run").textContent = "Pause market";
+  }
+};
+
+$("speed").onclick = () => {
+  const fast = delay === 1500;
+  delay = fast ? 100 : 1500;
+  $("speed").textContent = fast ? "Speed: Fast" : "Speed: Normal";
+  if (timer) startTimer();
+};
+
+$("exit").onclick = () => {
+  if (exitStep !== null) return;
+  exitStep = 0;
+  $("exit").disabled = true;
+  $("result").textContent = "Exiting...";
+  if (!timer) {
+    startTimer();
+    $("run").textContent = "Pause market";
+  }
+};
+
+show();
+</script>
